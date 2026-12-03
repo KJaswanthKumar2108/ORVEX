@@ -263,7 +263,34 @@ export const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
                     {formatTimestamp(alert.created_at)}
                   </span>
                 </div>
+                {(alert.assigned_to || alert.triage_notes) && (
+                  <div className="mt-1 text-[11px] text-slate-400 space-y-0.5">
+                    {alert.assigned_to && (
+                      <div>
+                        Assigned To: <span className="text-sky-300 font-mono">{alert.assigned_to}</span>
+                      </div>
+                    )}
+                    {alert.triage_notes && (
+                      <div>Triage Note: {alert.triage_notes}</div>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {/* Acknowledged (if applicable) */}
+              {alert.acknowledged_at && (
+                <div className="relative">
+                  <div className="absolute -left-[22px] top-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-4 ring-slate-900" />
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-amber-300">
+                      Acknowledged{alert.acknowledged_by ? ` by ${alert.acknowledged_by}` : ""}
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-400">
+                      {formatTimestamp(alert.acknowledged_at)}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* Resolved / Closed (if applicable) */}
               {alert.resolved_at && (
@@ -278,6 +305,11 @@ export const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
                   <span className="text-[11px] text-slate-500">
                     {formatRelativeTime(alert.resolved_at)}
                   </span>
+                  {alert.resolution_notes && (
+                    <div className="mt-1 text-[11px] text-emerald-200/80">
+                      Resolution Notes: {alert.resolution_notes}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

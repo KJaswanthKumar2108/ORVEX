@@ -38,8 +38,8 @@ import type {
 
 export const api = {
   /** Health check endpoint */
-  getHealth(): Promise<HealthResponse> {
-    return apiRequest<HealthResponse>("/health");
+  getHealth(details?: boolean): Promise<HealthResponse> {
+    return apiRequest<HealthResponse>("/health", details ? { details: true } : undefined);
   },
 
   /** List machines with optional status and pagination */
@@ -133,10 +133,18 @@ export const api = {
   },
 
   /** Acknowledge an alert */
-  acknowledgeAlert(alertId: string, comment?: string): Promise<AlertRecord> {
+  acknowledgeAlert(alertId: string, comment?: string, assignedTo?: string): Promise<AlertRecord> {
     return apiRequest<AlertRecord>(`/api/v1/alerts/${alertId}/acknowledge`, undefined, {
       method: "POST",
-      body: JSON.stringify({ comment }),
+      body: JSON.stringify({ comment, assigned_to: assignedTo }),
+    });
+  },
+
+  /** Assign an alert to an operator or technician */
+  assignAlert(alertId: string, assignedTo: string, notes?: string): Promise<AlertRecord> {
+    return apiRequest<AlertRecord>(`/api/v1/alerts/${alertId}/assign`, undefined, {
+      method: "POST",
+      body: JSON.stringify({ assigned_to: assignedTo, notes }),
     });
   },
 
@@ -149,9 +157,10 @@ export const api = {
   },
 
   /** Dismiss an alert */
-  dismissAlert(alertId: string): Promise<AlertRecord> {
+  dismissAlert(alertId: string, reason?: string): Promise<AlertRecord> {
     return apiRequest<AlertRecord>(`/api/v1/alerts/${alertId}/dismiss`, undefined, {
       method: "POST",
+      body: reason ? JSON.stringify({ reason }) : undefined,
     });
   },
 

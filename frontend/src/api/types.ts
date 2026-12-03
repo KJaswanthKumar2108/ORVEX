@@ -5,6 +5,7 @@
 
 export interface HealthResponse {
   status: string;
+  database?: string;
 }
 
 export interface MachineResponse {
@@ -159,6 +160,11 @@ export interface AlertRecord {
   occurred_at: string;
   resolved_at: string | null;
   created_at: string;
+  assigned_to?: string | null;
+  acknowledged_at?: string | null;
+  acknowledged_by?: string | null;
+  triage_notes?: string | null;
+  resolution_notes?: string | null;
 }
 
 export interface AlertListResponse {
@@ -166,6 +172,8 @@ export interface AlertListResponse {
   total: number;
   limit: number;
   offset: number;
+  status_counts?: Record<string, number>;
+  severity_counts?: Record<string, number>;
 }
 
 export interface AlertQueryParams {
@@ -175,6 +183,7 @@ export interface AlertQueryParams {
   status?: string;
   start_time?: string;
   end_time?: string;
+  sort_by?: "occurred_desc" | "occurred_asc" | "severity";
   limit?: number;
   offset?: number;
 }
@@ -529,14 +538,24 @@ export interface FleetHealthSummaryResponse {
 
 export interface SystemStatusResponse {
   service: string;
+  status?: string;
   version: string;
   environment: string;
   timestamp: string;
   uptime_seconds: number;
   database: {
     status: string;
+    configured?: boolean;
+    engine?: string;
     latency_ms: number | null;
     url_redacted: string;
+    error?: string | null;
+  };
+  api_latency?: {
+    sample_count: number;
+    last_ms: number | null;
+    avg_ms: number | null;
+    p95_ms: number | null;
   };
   mqtt_gateway: {
     enabled: boolean;
@@ -559,12 +578,14 @@ export interface SystemStatusResponse {
   };
   security_posture: {
     environment: string;
-    allowed_cors_origins: string[];
+    allowed_cors_origins?: string[];
     rate_limiting_enabled: boolean;
     rate_limit_per_minute: number;
     max_payload_bytes: number;
     tls_enabled: boolean;
-    api_authentication: string;
+    security_headers_enabled?: boolean;
+    input_validation?: string;
+    api_authentication?: string;
     security_warning?: string;
   };
   system: {

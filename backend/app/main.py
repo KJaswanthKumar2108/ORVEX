@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import os
+import time
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
 
 from app.api.routes import (
     alerts,
@@ -22,9 +24,8 @@ from app.api.routes import (
     telemetry,
     wastage_events,
 )
-from app.core.config import get_settings
-from app.db.base import Base
-from app.db.session import create_database_engine, create_session_factory
+from app.core.config import get_settings, redact_sensitive_text
+from app.db.dependencies import initialize_database_state
 from app.gateway.mqtt_client import MqttGateway
 from app.middleware.security import (
     ContentLengthLimitMiddleware,
@@ -38,20 +39,14 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    engine = None
-    application.state.session_factory = None
     application.state.mqtt_gateway = None
+    if not hasattr(application.state, "request_latencies_ms"):
+        application.state.request_latencies_ms = deque(maxlen=200)
 
-    if settings.database_url:
-        try:
-            engine = create_database_engine(settings.database_url)
-            Base.metadata.create_all(bind=engine, checkfirst=True)
-            application.state.session_factory = create_session_factory(engine)
-        except Exception as err:
-            logger.warning("Database connection failed or deferred at startup: %s", err)
+    initialize_database_state(application, settings)
 
     # Initialize and start the MQTT hardware gateway if enabled and database is available
-    if settings.mqtt_enabled and application.state.session_factory is not None:
+    if settings.mqtt_enabled and getattr(application.state, "session_factory", None) is not None:
         gateway = MqttGateway(
             session_factory=application.state.session_factory,
             settings=settings,
@@ -60,7 +55,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         try:
             gateway.start()
         except Exception as err:
-            logger.warning("Error starting MQTT gateway at startup: %s", err)
+            logger.warning("Error starting MQTT gateway at startup: %s", redact_sensitive_text(str(err)))
 
     try:
         yield
@@ -69,8 +64,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             try:
                 application.state.mqtt_gateway.stop()
             except Exception as err:
-                logger.warning("Error stopping MQTT gateway at shutdown: %s", err)
+                logger.warning("Error stopping MQTT gateway at shutdown: %s", redact_sensitive_text(str(err)))
 
+        engine = getattr(application.state, "db_engine", None)
         if engine is not None:
             engine.dispose()
 
@@ -82,6 +78,17 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         lifespan=lifespan,
     )
+    application.state.request_latencies_ms = deque(maxlen=200)
+
+    @application.middleware("http")
+    async def track_request_latency(request: Request, call_next):
+        started = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        if request.url.path.startswith("/api/"):
+            application.state.request_latencies_ms.append(elapsed_ms)
+        response.headers["X-Response-Time-Ms"] = str(elapsed_ms)
+        return response
 
     # 1. Defense-in-depth HTTP security headers (nosniff, DENY, CSP, XSS)
     application.add_middleware(
@@ -131,8 +138,15 @@ def create_app() -> FastAPI:
     application.include_router(machine_health.router, prefix="/api/v1")
 
     @application.exception_handler(SQLAlchemyError)
-    async def database_error_handler(_request: Request, exception: SQLAlchemyError) -> JSONResponse:
-        logger.error("Database operation failed: %s", exception, exc_info=True)
+    async def database_error_handler(request: Request, exception: SQLAlchemyError) -> JSONResponse:
+        safe_err = redact_sensitive_text(str(exception).splitlines()[0])
+        logger.error("Database operation failed: %s", safe_err)
+        if isinstance(exception, (OperationalError, InterfaceError)):
+            request.app.state.db_status = "unavailable"
+            request.app.state.db_error = (
+                "Database is unavailable. Verify PostgreSQL/TimescaleDB is running and reachable."
+            )
+            return JSONResponse(status_code=503, content={"detail": request.app.state.db_error})
         return JSONResponse(status_code=503, content={"detail": "Database operation failed."})
 
     @application.exception_handler(Exception)

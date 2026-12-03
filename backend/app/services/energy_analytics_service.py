@@ -28,6 +28,58 @@ def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[d
     return merged
 
 
+def deduplicate_event_wasted_energy(
+    events: list[EnergyWastageEvent],
+    window_start: datetime,
+    window_end: datetime,
+) -> float | None:
+    """Computes non-overlapping prorated wasted energy (kWh) across events in [window_start, window_end]."""
+    normalized_start = window_start if window_start.tzinfo is not None else window_start.replace(tzinfo=timezone.utc)
+    normalized_end = window_end if window_end.tzinfo is not None else window_end.replace(tzinfo=timezone.utc)
+
+    weighted_intervals: list[tuple[datetime, datetime, float]] = []
+    has_quantified = False
+
+    for ev in events:
+        if ev.estimated_wasted_energy_kwh is None:
+            continue
+        has_quantified = True
+        ev_start = ev.start_time if ev.start_time.tzinfo is not None else ev.start_time.replace(tzinfo=timezone.utc)
+        ev_end = (
+            (ev.end_time if ev.end_time.tzinfo is not None else ev.end_time.replace(tzinfo=timezone.utc))
+            if ev.end_time
+            else normalized_end
+        )
+        c_start = max(ev_start, normalized_start)
+        c_end = min(ev_end, normalized_end)
+        if c_end <= c_start:
+            continue
+
+        full_duration = max(1.0, (ev_end - ev_start).total_seconds())
+        clipped_duration = (c_end - c_start).total_seconds()
+        prorated = float(ev.estimated_wasted_energy_kwh) * (clipped_duration / full_duration)
+        rate_per_sec = prorated / clipped_duration
+        weighted_intervals.append((c_start, c_end, rate_per_sec))
+
+    if not has_quantified:
+        return None
+    if not weighted_intervals:
+        return 0.0
+
+    # Group by machine if mixed, else sweep-line over atomic boundary timestamps
+    boundaries = sorted({ts for start, end, _ in weighted_intervals for ts in (start, end)})
+    total_kwh = 0.0
+    for b_start, b_end in zip(boundaries, boundaries[1:]):
+        dt = (b_end - b_start).total_seconds()
+        if dt <= 0:
+            continue
+        active_rates = [rate for s, e, rate in weighted_intervals if s <= b_start and e >= b_end]
+        if active_rates:
+            total_kwh += max(active_rates) * dt
+
+    return round(total_kwh, 4)
+
+
 class EnergyAnalyticsService:
     def __init__(
         self,
@@ -112,68 +164,17 @@ class EnergyAnalyticsService:
         wastage_event_count = len(events)
 
         # Prevent double-counting overlapping wastage events:
-        # Group events by intervals and compute non-overlapping wasted energy
-        estimated_wasted_energy_kwh: float | None = None
+        # Compute prorated non-overlapping wasted energy across union intervals
+        estimated_wasted_energy_kwh: float | None = deduplicate_event_wasted_energy(events, start_time, end_time)
         abnormal_intervals: list[tuple[datetime, datetime]] = []
 
-        if events:
-            total_wasted = 0.0
-            has_wasted = False
-
-            # Clip event intervals to query window and check for overlaps
-            event_intervals: list[tuple[datetime, datetime, float]] = []
-            for ev in events:
-                ev_start = ev.start_time if ev.start_time.tzinfo is not None else ev.start_time.replace(tzinfo=timezone.utc)
-                ev_end = (ev.end_time if ev.end_time.tzinfo is not None else ev.end_time.replace(tzinfo=timezone.utc)) if ev.end_time else end_time
-
-                c_start = max(ev_start, start_time)
-                c_end = min(ev_end, end_time)
-
-                if "ABNORMAL_POWER" in ev.detection_reason:
-                    abnormal_intervals.append((c_start, c_end))
-
-                if ev.estimated_wasted_energy_kwh is not None:
-                    has_wasted = True
-                    full_duration = max(1.0, (ev_end - ev_start).total_seconds())
-                    clipped_duration = max(0.0, (c_end - c_start).total_seconds())
-                    # Prorate wasted energy if event extends outside query window
-                    prorated = float(ev.estimated_wasted_energy_kwh) * (clipped_duration / full_duration)
-                    event_intervals.append((c_start, c_end, prorated))
-
-            if has_wasted:
-                # Merge overlapping intervals to avoid double counting
-                # If intervals overlap, distribute rate across union
-                sorted_events = sorted(event_intervals, key=lambda x: x[0])
-                merged_energy = 0.0
-                i = 0
-                while i < len(sorted_events):
-                    s, e, energy = sorted_events[i]
-                    dur = max(1.0, (e - s).total_seconds())
-                    rate = energy / dur
-
-                    # Check for overlaps with subsequent events
-                    j = i + 1
-                    overlap_end = e
-                    max_rate = rate
-                    while j < len(sorted_events) and sorted_events[j][0] < overlap_end:
-                        sub_s, sub_e, sub_energy = sorted_events[j]
-                        sub_dur = max(1.0, (sub_e - sub_s).total_seconds())
-                        sub_rate = sub_energy / sub_dur
-                        max_rate = max(max_rate, sub_rate)
-                        overlap_end = max(overlap_end, sub_e)
-                        j += 1
-
-                    if j == i + 1:
-                        # Non-overlapping event
-                        merged_energy += energy
-                        i += 1
-                    else:
-                        # Overlapping events: integrate at maximum rate over union
-                        union_duration = (overlap_end - s).total_seconds()
-                        merged_energy += max_rate * union_duration
-                        i = j
-
-                estimated_wasted_energy_kwh = round(merged_energy, 4)
+        for ev in events:
+            ev_start = ev.start_time if ev.start_time.tzinfo is not None else ev.start_time.replace(tzinfo=timezone.utc)
+            ev_end = (ev.end_time if ev.end_time.tzinfo is not None else ev.end_time.replace(tzinfo=timezone.utc)) if ev.end_time else end_time
+            c_start = max(ev_start, start_time)
+            c_end = min(ev_end, end_time)
+            if "ABNORMAL_POWER" in ev.detection_reason and c_end > c_start:
+                abnormal_intervals.append((c_start, c_end))
 
         # 6. Compute abnormal power duration over merged non-overlapping intervals
         merged_abnormal = _merge_intervals(abnormal_intervals)

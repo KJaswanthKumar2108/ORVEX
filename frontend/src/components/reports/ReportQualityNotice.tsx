@@ -41,7 +41,7 @@ export const ReportQualityNotice: React.FC<ReportQualityNoticeProps> = ({ report
               <span>1. Energy Accounting</span>
             </div>
             <p className="text-[11px] leading-relaxed text-slate-400">
-              Total consumed energy is calculated using trapezoidal numerical integration of active power measurements ($P = \int p(t)dt$). Dropouts &gt; 30 seconds trigger interval segmentation.
+              Total consumed energy is calculated using trapezoidal numerical integration of active power measurements (<span className="font-mono text-slate-300">E = ∫ P(t) dt</span>). Dropouts &gt; 30 seconds trigger interval segmentation.
             </p>
           </div>
 

@@ -16,7 +16,7 @@ from app.schemas.energy import EnergySummaryResponse
 from app.schemas.machine import MachineListResponse, MachineResponse, MachineSummaryResponse
 from app.schemas.telemetry import TelemetryListResponse
 from app.schemas.wastage_event import WastageEventListResponse
-from app.services.alert_service import AlertService
+from app.services.alert_service import AlertService, InvalidAlertFilterError
 from app.services.energy_analytics_service import EnergyAnalyticsService
 from app.services.machine_service import MachineNotFoundError, MachineService
 from app.services.telemetry_query_service import InvalidTimeRangeError, TelemetryQueryService
@@ -193,6 +193,7 @@ def get_machine_alerts(
     status_filter: str | None = Query(default=None, alias="status", description="Filter alerts by status"),
     start_time: str | None = Query(default=None, description="Filter alerts occurring at or after timestamp"),
     end_time: str | None = Query(default=None, description="Filter alerts occurring at or before timestamp"),
+    sort_by: str = Query(default="occurred_desc", description="Sort order: occurred_desc, occurred_asc, severity"),
     limit: int = Query(default=50, ge=1, le=1000, description="Maximum alerts to return"),
     offset: int = Query(default=0, ge=0, description="Pagination offset"),
     machine_service: MachineService = Depends(get_machine_service),
@@ -211,13 +212,17 @@ def get_machine_alerts(
             detail="start_time must be strictly before end_time.",
         )
 
-    return alert_service.list_alerts(
-        machine_id=machine_id,
-        severity=severity,
-        alert_type=alert_type,
-        status=status_filter,
-        start_time=parsed_start,
-        end_time=parsed_end,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        return alert_service.list_alerts(
+            machine_id=machine_id,
+            severity=severity,
+            alert_type=alert_type,
+            status=status_filter,
+            start_time=parsed_start,
+            end_time=parsed_end,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+    except InvalidAlertFilterError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error

@@ -23,6 +23,11 @@ class AlertResponse(BaseModel):
     occurred_at: datetime
     resolved_at: datetime | None = None
     created_at: datetime
+    assigned_to: str | None = None
+    acknowledged_at: datetime | None = None
+    acknowledged_by: str | None = None
+    triage_notes: str | None = None
+    resolution_notes: str | None = None
 
 
 class AlertListResponse(BaseModel):
@@ -32,12 +37,24 @@ class AlertListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    severity_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class AlertAcknowledgeRequest(BaseModel):
-    comment: str | None = None
+    comment: str | None = Field(default=None, max_length=1000)
+    assigned_to: str | None = Field(default=None, max_length=128)
+    acknowledged_by: str | None = Field(default=None, max_length=128)
+
+
+class AlertAssignRequest(BaseModel):
+    assigned_to: str = Field(..., min_length=1, max_length=128)
+    notes: str | None = Field(default=None, max_length=1000)
 
 
 class AlertResolveRequest(BaseModel):
-    resolution_notes: str | None = None
+    resolution_notes: str | None = Field(default=None, max_length=2000)
 
+
+class AlertDismissRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)

@@ -8,8 +8,19 @@ from sqlalchemy.orm import Session
 
 from app.db.dependencies import get_db_session
 from app.repositories.alert_repository import AlertNotFoundError, AlertRepository
-from app.schemas.alert import AlertAcknowledgeRequest, AlertListResponse, AlertResolveRequest, AlertResponse
-from app.services.alert_service import AlertService
+from app.schemas.alert import (
+    AlertAcknowledgeRequest,
+    AlertAssignRequest,
+    AlertDismissRequest,
+    AlertListResponse,
+    AlertResolveRequest,
+    AlertResponse,
+)
+from app.services.alert_service import (
+    AlertService,
+    InvalidAlertFilterError,
+    InvalidAlertTransitionError,
+)
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
@@ -42,6 +53,7 @@ def list_alerts(
     status_filter: str | None = Query(default=None, alias="status", description="Filter alerts by status (open, acknowledged, resolved, dismissed)"),
     start_time: str | None = Query(default=None, description="Filter alerts occurring at or after timestamp"),
     end_time: str | None = Query(default=None, description="Filter alerts occurring at or before timestamp"),
+    sort_by: str = Query(default="occurred_desc", description="Sort order: occurred_desc, occurred_asc, severity"),
     limit: int = Query(default=50, ge=1, le=1000, description="Maximum alerts to return"),
     offset: int = Query(default=0, ge=0, description="Offset for pagination"),
     service: AlertService = Depends(get_alert_service),
@@ -54,16 +66,20 @@ def list_alerts(
             detail="start_time must be strictly before end_time.",
         )
 
-    return service.list_alerts(
-        machine_id=machine_id,
-        severity=severity,
-        alert_type=alert_type,
-        status=status_filter,
-        start_time=parsed_start,
-        end_time=parsed_end,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        return service.list_alerts(
+            machine_id=machine_id,
+            severity=severity,
+            alert_type=alert_type,
+            status=status_filter,
+            start_time=parsed_start,
+            end_time=parsed_end,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+    except InvalidAlertFilterError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
 
 
 @router.get("/{alert_id}", response_model=AlertResponse, status_code=status.HTTP_200_OK)
@@ -80,34 +96,71 @@ def get_alert(
 @router.post("/{alert_id}/acknowledge", response_model=AlertResponse, status_code=status.HTTP_200_OK)
 def acknowledge_alert(
     alert_id: UUID,
-    _body: AlertAcknowledgeRequest | None = None,
+    body: AlertAcknowledgeRequest | None = None,
     service: AlertService = Depends(get_alert_service),
 ) -> AlertResponse:
     try:
-        return service.acknowledge_alert(alert_id)
+        return service.acknowledge_alert(
+            alert_id,
+            comment=body.comment if body else None,
+            assigned_to=body.assigned_to if body else None,
+            acknowledged_by=body.acknowledged_by if body else None,
+        )
     except AlertNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except InvalidAlertTransitionError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+
+@router.post("/{alert_id}/assign", response_model=AlertResponse, status_code=status.HTTP_200_OK)
+def assign_alert(
+    alert_id: UUID,
+    body: AlertAssignRequest,
+    service: AlertService = Depends(get_alert_service),
+) -> AlertResponse:
+    try:
+        return service.assign_alert(
+            alert_id,
+            assigned_to=body.assigned_to,
+            notes=body.notes,
+        )
+    except AlertNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except InvalidAlertFilterError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+    except InvalidAlertTransitionError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
 @router.post("/{alert_id}/resolve", response_model=AlertResponse, status_code=status.HTTP_200_OK)
 def resolve_alert(
     alert_id: UUID,
-    _body: AlertResolveRequest | None = None,
+    body: AlertResolveRequest | None = None,
     service: AlertService = Depends(get_alert_service),
 ) -> AlertResponse:
     try:
-        return service.resolve_alert(alert_id)
+        return service.resolve_alert(
+            alert_id,
+            resolution_notes=body.resolution_notes if body else None,
+        )
     except AlertNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except InvalidAlertTransitionError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
 @router.post("/{alert_id}/dismiss", response_model=AlertResponse, status_code=status.HTTP_200_OK)
 def dismiss_alert(
     alert_id: UUID,
+    body: AlertDismissRequest | None = None,
     service: AlertService = Depends(get_alert_service),
 ) -> AlertResponse:
     try:
-        return service.dismiss_alert(alert_id)
+        return service.dismiss_alert(
+            alert_id,
+            reason=body.reason if body else None,
+        )
     except AlertNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
-
+    except InvalidAlertTransitionError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error

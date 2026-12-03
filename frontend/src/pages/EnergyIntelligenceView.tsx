@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
-  AlertTriangle,
   BrainCircuit,
   ExternalLink,
   Layers,
@@ -8,6 +7,7 @@ import {
   Repeat,
 } from "lucide-react";
 import { endpoints } from "../api/endpoints";
+import { ApiClientError } from "../api/client";
 import type {
   ActionImpactResponse,
   CorrectiveActionCreate,
@@ -16,9 +16,11 @@ import type {
   MachineBaselineResponse,
   MachineSummaryResponse,
   PatternAnalysisResponse,
+  TelemetryRecordResponse,
   WastageEventResponse,
 } from "../api/types";
 import { QualityBadge } from "../components/common/StatusBadge";
+import { ErrorAlert } from "../components/common/ErrorAlert";
 import { formatWastedEnergy } from "../utils/formatters";
 
 // Modular Stage 9D Subcomponents
@@ -33,12 +35,21 @@ interface EnergyIntelligenceViewProps {
   onSelectMachine: (machineId: string) => void;
 }
 
+const CATEGORY_TO_REASON_MAP: Record<string, string> = {
+  idle_running: "IDLE_WASTAGE",
+  low_load_unloader: "LOW_LOAD_WASTAGE",
+  off_hours_operation: "ABNORMAL_POWER",
+  rapid_cycling: "START_STOP_CYCLING",
+};
+
 export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
   machines,
   onSelectMachine,
 }) => {
   const [fleetSummary, setFleetSummary] = useState<FleetIntelligenceSummary | null>(null);
   const [patternData, setPatternData] = useState<PatternAnalysisResponse | null>(null);
+  const [wastageEvents, setWastageEvents] = useState<WastageEventResponse[]>([]);
+  const [telemetryRecords, setTelemetryRecords] = useState<TelemetryRecordResponse[]>([]);
   const [selectedMachineId, setSelectedMachineId] = useState<string>(
     machines.length > 0 ? machines[0].id : ""
   );
@@ -54,6 +65,7 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   const machineNamesMap = useMemo(() => {
     return machines.reduce<Record<string, string>>((acc, m) => {
@@ -75,72 +87,89 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
     };
   }, [timeRange]);
 
-  // Load Fleet Intelligence, Patterns, and Actions
+  // Load Fleet Intelligence, Patterns, Persisted Wastage Events, Telemetry, and Actions
   const loadIntelligence = useCallback(async () => {
     setIsLoading(true);
     setError(null);
+    setErrorStatus(null);
     try {
       const { start_time, end_time } = getRangeTimestamps();
-      const [summaryRes, patternsRes, actionsRes] = await Promise.all([
+      const mappedReason = filterCategory ? CATEGORY_TO_REASON_MAP[filterCategory] || filterCategory : undefined;
+
+      const [summaryRes, patternsRes, actionsRes, eventsRes] = await Promise.all([
         endpoints.getFleetIntelligence({ start_time, end_time }),
         endpoints.getWastagePatterns({ start_time, end_time }),
         endpoints.getCorrectiveActions(),
+        typeof endpoints.getWastageEvents === "function"
+          ? endpoints
+              .getWastageEvents({
+                start_time,
+                end_time,
+                machine_id: filterMachineId || undefined,
+                detection_reason: mappedReason,
+                limit: 100,
+              })
+              .catch(() => ({ items: [], total: 0, limit: 100, offset: 0 }))
+          : Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 }),
       ]);
 
       setFleetSummary(summaryRes);
       setPatternData(patternsRes);
+      setWastageEvents(eventsRes.items || []);
       setCorrectiveActions(actionsRes);
-      if (actionsRes.length > 0 && !selectedActionId) {
-        setSelectedActionId(actionsRes[0].id);
+      setSelectedActionId((prev) => prev || (actionsRes.length > 0 ? actionsRes[0].id : ""));
+
+      // Load real telemetry for power profile chart
+      const targetChartMachineId =
+        filterMachineId ||
+        summaryRes.priority_rankings?.[0]?.machine_id ||
+        machines[0]?.id ||
+        "";
+      if (targetChartMachineId && typeof endpoints.getMachineTelemetry === "function") {
+        try {
+          const telRes = await endpoints.getMachineTelemetry(targetChartMachineId, {
+            start_time,
+            end_time,
+            limit: 500,
+          });
+          setTelemetryRecords(telRes.items || []);
+        } catch {
+          setTelemetryRecords([]);
+        }
+      } else {
+        setTelemetryRecords([]);
       }
     } catch (err: unknown) {
+      setErrorStatus(err instanceof ApiClientError ? err.status : null);
       const msg = err instanceof Error ? err.message : "Failed to load energy intelligence data.";
       setError(msg);
     } finally {
       setIsLoading(false);
     }
-  }, [getRangeTimestamps, selectedActionId]);
+  }, [getRangeTimestamps, filterMachineId, filterCategory, machines]);
 
-  // Derived evidence episodes from identified patterns
-  const episodes: WastageEventResponse[] = useMemo(() => {
-    if (!patternData?.patterns) return [];
-    return patternData.patterns.flatMap((p) => {
-      const isCycling =
-        p.pattern_type === "START_STOP_CYCLING" || p.estimated_wasted_energy_kwh === null;
-      return (p.representative_event_ids || ["ev-repr"]).map((evId, idx) => ({
-        id: evId || `ev-${p.pattern_type.toLowerCase()}-${idx}`,
-        machine_id: selectedMachineId || (machines.length > 0 ? machines[0].id : "m-1"),
-        start_time: patternData.start_time,
-        end_time: patternData.end_time,
-        duration_seconds: Math.round(p.total_duration_hours * 3600),
-        detection_reason: p.pattern_type.toLowerCase(),
-        severity: isCycling ? "critical" : "high",
-        estimated_energy_kwh: p.estimated_wasted_energy_kwh,
-        estimated_wasted_energy_kwh: p.estimated_wasted_energy_kwh,
-        confidence_score: 0.95,
-        quality_score: 1.0,
-        status: "open",
-        evidence_metadata: {
-          conditions: p.typical_operating_conditions,
-          countermeasure: p.recommended_countermeasure,
-          duration_hours: p.total_duration_hours,
-        },
-        created_at: patternData.generated_at,
-      }));
-    });
-  }, [patternData, selectedMachineId, machines]);
+  // Filter patterns by selected category if active
+  const filteredPatterns = useMemo(() => {
+    const raw = patternData?.patterns || [];
+    if (!filterCategory) return raw;
+    const mappedReason = CATEGORY_TO_REASON_MAP[filterCategory] || filterCategory.toUpperCase();
+    return raw.filter((p) => p.pattern_type === mappedReason);
+  }, [patternData, filterCategory]);
 
   // Load Baseline for Selected Machine
-  const loadBaseline = useCallback(async (mId: string) => {
-    if (!mId) return;
-    try {
-      const { start_time, end_time } = getRangeTimestamps();
-      const baselineRes = await endpoints.getMachineBaseline(mId, { start_time, end_time });
-      setMachineBaseline(baselineRes);
-    } catch {
-      setMachineBaseline(null);
-    }
-  }, [getRangeTimestamps]);
+  const loadBaseline = useCallback(
+    async (mId: string) => {
+      if (!mId) return;
+      try {
+        const { start_time, end_time } = getRangeTimestamps();
+        const baselineRes = await endpoints.getMachineBaseline(mId, { start_time, end_time });
+        setMachineBaseline(baselineRes);
+      } catch {
+        setMachineBaseline(null);
+      }
+    },
+    [getRangeTimestamps]
+  );
 
   // Load Action Impact for Selected Action
   const loadActionImpact = useCallback(async (actionId: string) => {
@@ -189,7 +218,8 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
     setTimeRange("24h");
   };
 
-  const timeRangeLabel = timeRange === "24h" ? "Trailing 24 Hours" : timeRange === "7d" ? "Trailing 7 Days" : "Trailing 30 Days";
+  const timeRangeLabel =
+    timeRange === "24h" ? "Trailing 24 Hours" : timeRange === "7d" ? "Trailing 7 Days" : "Trailing 30 Days";
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto px-4 sm:px-6 py-4">
@@ -242,12 +272,17 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
         </div>
       </div>
 
-      {/* Error Banner */}
+      {/* Error / Database Unavailable Banner */}
       {error && (
-        <div className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2 font-mono">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-          <span>{error}</span>
-        </div>
+        <ErrorAlert
+          title={
+            errorStatus === 503
+              ? "Database Unavailable — Energy Intelligence Offline"
+              : "Failed to Load Energy Intelligence"
+          }
+          message={error}
+          onRetry={loadIntelligence}
+        />
       )}
 
       {/* 1. Executive Performance Overview & KPIs */}
@@ -268,12 +303,12 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Ranked by deterministic composite score (0-100) combining wasted kWh, event recurrence, duration, and data quality.
+              Ranked by deterministic composite score (0-90 achievable on 0-100 scale) combining wasted kWh, recurrence, duration, and data quality.
             </p>
           </div>
 
           <div className="text-[11px] font-mono text-slate-400 bg-slate-950/80 px-2.5 py-1 rounded border border-slate-800 self-start sm:self-auto">
-            Formula: (Wastage[45] + Recurrence[25] + Duration[20]) × Quality[0.5-1.0]
+            Formula: (Wastage[0-45] + Recurrence[0-25] + Duration[0-20]) × Quality[0.50-1.00]
           </div>
         </div>
 
@@ -404,8 +439,8 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {patternData && patternData.patterns.length > 0 ? (
-            patternData.patterns.map((pat) => {
+          {filteredPatterns.length > 0 ? (
+            filteredPatterns.map((pat) => {
               const isCycling =
                 pat.pattern_type === "START_STOP_CYCLING" || pat.estimated_wasted_energy_kwh === null;
               return (
@@ -480,6 +515,7 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
 
       {/* 4. Energy Consumption Profile & Trend Analysis */}
       <EnergyConsumptionAnalysis
+        telemetry={telemetryRecords}
         machines={machines}
         selectedMachineId={filterMachineId}
         onMachineChange={setFilterMachineId}
@@ -488,13 +524,15 @@ export const EnergyIntelligenceView: React.FC<EnergyIntelligenceViewProps> = ({
         selectedRange={timeRange}
         onRangeChange={setTimeRange}
         onResetFilters={handleResetFilters}
-        patterns={patternData?.patterns || []}
+        onSelectMachineDetail={onSelectMachine}
+        patterns={filteredPatterns}
         prioritizations={fleetSummary?.priority_rankings || []}
+        isLoading={isLoading}
       />
 
-      {/* 5. Wastage Investigation Episodes Table */}
+      {/* 5. Wastage Investigation Episodes Table (Real persisted events) */}
       <WastageInvestigationTable
-        events={episodes}
+        events={wastageEvents}
         machineNamesMap={machineNamesMap}
         onSelectMachineDetail={onSelectMachine}
         isLoading={isLoading}

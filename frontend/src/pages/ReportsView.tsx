@@ -1,11 +1,13 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { endpoints } from "../api/endpoints";
+import { ApiClientError } from "../api/client";
 import type { EnergyWastageReportResponse, MachineSummaryResponse } from "../api/types";
 import { ReportHeaderAndControls } from "../components/reports/ReportHeaderAndControls";
 import { ReportEnergyOverview } from "../components/reports/ReportEnergyOverview";
 import { ReportHistoricalCharts } from "../components/reports/ReportBreakdownCharts";
 import { ReportBreakdownTables } from "../components/reports/ReportBreakdownTables";
 import { ReportQualityNotice } from "../components/reports/ReportQualityNotice";
+import { ErrorAlert } from "../components/common/ErrorAlert";
 
 interface ReportsViewProps {
   machines: MachineSummaryResponse[];
@@ -16,6 +18,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ machines, onSelectMach
   const [report, setReport] = useState<EnergyWastageReportResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   // Filters
   const [rangePreset, setRangePreset] = useState<"24h" | "7d" | "30d" | "custom">("24h");
@@ -23,7 +26,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ machines, onSelectMach
   const [customEnd, setCustomEnd] = useState<string>("");
   const [selectedMachineId, setSelectedMachineId] = useState<string>("all");
 
-  const computeRangeTimestamps = (): { start_time?: string; end_time?: string } => {
+  const computeRangeTimestamps = useCallback((): { start_time?: string; end_time?: string } => {
     if (rangePreset === "custom") {
       return {
         start_time: customStart ? new Date(customStart).toISOString() : undefined,
@@ -45,11 +48,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ machines, onSelectMach
       start_time: start.toISOString(),
       end_time: end.toISOString(),
     };
-  };
+  }, [rangePreset, customStart, customEnd]);
 
-  const fetchReport = async () => {
+  const fetchReport = useCallback(async () => {
+    if (rangePreset === "custom") {
+      if (!customStart || !customEnd) {
+        setError("Please select both start and end timestamps for a custom reporting period.");
+        setErrorStatus(400);
+        return;
+      }
+      if (new Date(customStart) >= new Date(customEnd)) {
+        setError("Custom start time must be strictly before end time.");
+        setErrorStatus(400);
+        return;
+      }
+    }
+
     setIsLoading(true);
     setError(null);
+    setErrorStatus(null);
     try {
       const { start_time, end_time } = computeRangeTimestamps();
       const params: {
@@ -68,15 +85,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ machines, onSelectMach
       const res = await endpoints.getEnergyWastageReport(params);
       setReport(res);
     } catch (err: any) {
+      setReport(null);
+      setErrorStatus(err instanceof ApiClientError ? err.status : null);
       setError(err?.message || "Failed to generate energy wastage report");
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [rangePreset, customStart, customEnd, selectedMachineId, computeRangeTimestamps]);
 
   useEffect(() => {
-    fetchReport();
-  }, [rangePreset, selectedMachineId]);
+    if (rangePreset !== "custom") {
+      fetchReport();
+    }
+  }, [rangePreset, selectedMachineId, fetchReport]);
 
   return (
     <div className="space-y-6">
@@ -96,11 +117,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ machines, onSelectMach
         onApplyCustomRange={fetchReport}
       />
 
-      {/* Error View */}
+      {/* Error / Database Unavailable View */}
       {error && (
-        <div className="bg-rose-950/20 border border-rose-800/60 rounded-lg p-4 text-xs text-rose-300">
-          {error}
-        </div>
+        <ErrorAlert
+          title={
+            errorStatus === 503
+              ? "Database Unavailable — Energy Reports Offline"
+              : "Energy Report Generation Error"
+          }
+          message={error}
+          onRetry={fetchReport}
+        />
       )}
 
       {/* 2. Executive KPI Cards */}

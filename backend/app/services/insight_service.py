@@ -28,7 +28,11 @@ from app.schemas.insight import (
     PeriodMetrics,
     PriorityLevel,
 )
-from app.services.energy_analytics_service import EnergyAnalyticsService, _merge_intervals
+from app.services.energy_analytics_service import (
+    EnergyAnalyticsService,
+    _merge_intervals,
+    deduplicate_event_wasted_energy,
+)
 from app.services.machine_service import MachineNotFoundError
 from app.services.telemetry_query_service import InvalidTimeRangeError
 
@@ -77,10 +81,7 @@ class InsightService:
         all_insights: list[ExplainableInsight] = []
 
         for machine in machines:
-            try:
-                energy_summary = self._energy_service.get_energy_summary(machine.id, start_time, end_time)
-            except Exception:
-                continue
+            energy_summary = self._energy_service.get_energy_summary(machine.id, start_time, end_time)
 
             events = self._event_repo.get_events_intersecting_range(machine.id, start_time, end_time)
             unestimated_count = sum(1 for e in events if e.estimated_wasted_energy_kwh is None)
@@ -162,8 +163,9 @@ class InsightService:
                 "Excludes demand surcharges, time-of-use tariffs, and power factor penalty billing."
             ),
             scoring_formula_note=(
-                "Priority Score = round((Wastage_Score[max 45] + Recurrence_Score[max 25] + Duration_Score[max 20]) "
-                "* Quality_Multiplier[0.5-1.0], 1). Score ranges 0-100."
+                "Priority Score = round((Wastage_Score[0-45] + Recurrence_Score[0-25] + Duration_Score[0-20]) "
+                "* Quality_Multiplier[GOOD=1.0, PARTIAL=0.75, INSUFFICIENT_DATA=0.50], 1). "
+                "Achievable range 0.0-90.0 on a 0-100 clamped scale."
             ),
             priority_rankings=prioritizations,
             top_insights=top_insights,
@@ -335,14 +337,22 @@ class InsightService:
             dur_hours = round(dur_sec / 3600.0, 2)
             rate_per_day = round(count / window_days, 2)
 
-            # Energy summation with interval clipping to prevent double counting
+            # Energy summation with interval clipping and overlap deduplication per machine
             if cat_key == "START_STOP_CYCLING":
                 cat_kwh = None
                 unquantified_patterns += 1
             else:
-                kwh_sum = sum(
-                    float(e.estimated_wasted_energy_kwh) for e in ev_list if e.estimated_wasted_energy_kwh is not None
-                )
+                per_machine_events: dict[UUID, list[EnergyWastageEvent]] = {}
+                for ev in ev_list:
+                    per_machine_events.setdefault(ev.machine_id, []).append(ev)
+
+                machine_kwh_totals: list[float] = []
+                for machine_evs in per_machine_events.values():
+                    deduped = deduplicate_event_wasted_energy(machine_evs, start_time, end_time)
+                    if deduped is not None:
+                        machine_kwh_totals.append(deduped)
+
+                kwh_sum = sum(machine_kwh_totals)
                 cat_kwh = round(kwh_sum, 4) if kwh_sum > 0 else 0.0
                 total_quantified_kwh += cat_kwh
                 has_quantified = True

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import {
   Activity,
   AlertCircle,
@@ -7,7 +7,9 @@ import {
   Zap,
 } from "lucide-react";
 import { endpoints } from "../api/endpoints";
+import { ApiClientError } from "../api/client";
 import type {
+  AlertQueryParams,
   AlertRecord,
   MachineHealthWarning,
   MachineSummaryResponse,
@@ -17,10 +19,12 @@ import { AlertsTable } from "../components/alerts/AlertsTable";
 import { AlertDetailModal } from "../components/alerts/AlertDetailModal";
 import {
   AcknowledgeModal,
+  AssignModal,
   DismissModal,
   ResolveModal,
 } from "../components/alerts/AlertActionModals";
 import { MachineHealthWarningsSection } from "../components/alerts/MachineHealthWarningsSection";
+import { ErrorAlert } from "../components/common/ErrorAlert";
 
 interface AlertsViewProps {
   machines: MachineSummaryResponse[];
@@ -35,22 +39,29 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
   // Energy Alerts state
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
+  const [statusCounts, setStatusCounts] = useState<Record<string, number> | undefined>(undefined);
+  const [severityCounts, setSeverityCounts] = useState<Record<string, number> | undefined>(undefined);
   const [isLoadingAlerts, setIsLoadingAlerts] = useState(true);
   const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [alertsErrorStatus, setAlertsErrorStatus] = useState<number | null>(null);
 
   // Machine Health Warnings state
   const [healthWarnings, setHealthWarnings] = useState<MachineHealthWarning[]>([]);
   const [isLoadingWarnings, setIsLoadingWarnings] = useState(false);
+  const [warningsError, setWarningsError] = useState<string | null>(null);
 
-  // Filters
+  // Filters & Sort
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [severityFilter, setSeverityFilter] = useState<string>("all");
   const [machineFilter, setMachineFilter] = useState<string>("all");
+  const [timeRangeFilter, setTimeRangeFilter] = useState<"all" | "24h" | "7d" | "30d">("all");
+  const [sortBy, setSortBy] = useState<"occurred_desc" | "occurred_asc" | "severity">("occurred_desc");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Modals & Active Alert Selection
   const [selectedAlertForDetail, setSelectedAlertForDetail] = useState<AlertRecord | null>(null);
   const [selectedAlertForAck, setSelectedAlertForAck] = useState<AlertRecord | null>(null);
+  const [selectedAlertForAssign, setSelectedAlertForAssign] = useState<AlertRecord | null>(null);
   const [selectedAlertForResolve, setSelectedAlertForResolve] = useState<AlertRecord | null>(null);
   const [selectedAlertForDismiss, setSelectedAlertForDismiss] = useState<AlertRecord | null>(null);
 
@@ -63,48 +74,60 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     message: string;
   } | null>(null);
 
-  const fetchAlerts = async () => {
+  const fetchAlerts = useCallback(async () => {
     setIsLoadingAlerts(true);
     setAlertsError(null);
+    setAlertsErrorStatus(null);
     try {
-      const params: {
-        status?: string;
-        severity?: string;
-        machine_id?: string;
-        limit?: number;
-      } = { limit: 200 };
+      const params: AlertQueryParams = {
+        limit: 200,
+        sort_by: sortBy,
+      };
 
       if (statusFilter !== "all") params.status = statusFilter;
       if (severityFilter !== "all") params.severity = severityFilter;
       if (machineFilter !== "all") params.machine_id = machineFilter;
+      if (timeRangeFilter !== "all") {
+        const end = new Date();
+        const start = new Date();
+        if (timeRangeFilter === "24h") start.setHours(start.getHours() - 24);
+        else if (timeRangeFilter === "7d") start.setDate(start.getDate() - 7);
+        else if (timeRangeFilter === "30d") start.setDate(start.getDate() - 30);
+        params.start_time = start.toISOString();
+        params.end_time = end.toISOString();
+      }
 
       const response = await endpoints.getAlerts(params);
       setAlerts(response.items);
+      setStatusCounts(response.status_counts);
+      setSeverityCounts(response.severity_counts);
 
-      // Keep detail modal updated if open
       if (selectedAlertForDetail) {
         const updated = response.items.find((a) => a.id === selectedAlertForDetail.id);
         if (updated) setSelectedAlertForDetail(updated);
       }
     } catch (err: any) {
+      setAlertsErrorStatus(err instanceof ApiClientError ? err.status : null);
       setAlertsError(err?.message || "Failed to load alerts from backend");
     } finally {
       setIsLoadingAlerts(false);
     }
-  };
+  }, [statusFilter, severityFilter, machineFilter, timeRangeFilter, sortBy]);
 
-  const fetchHealthWarnings = async () => {
+  const fetchHealthWarnings = useCallback(async () => {
     setIsLoadingWarnings(true);
+    setWarningsError(null);
     try {
-      const warnings = await endpoints.getFleetHealthWarnings();
+      const params: { machine_id?: string; limit: number } = { limit: 100 };
+      if (machineFilter !== "all") params.machine_id = machineFilter;
+      const warnings = await endpoints.getFleetHealthWarnings(params);
       setHealthWarnings(warnings);
     } catch (err: any) {
-      // Non-blocking for energy alerts view
-      console.warn("Could not load fleet health warnings:", err);
+      setWarningsError(err?.message || "Failed to load machine health warnings from backend");
     } finally {
       setIsLoadingWarnings(false);
     }
-  };
+  }, [machineFilter]);
 
   const handleRefreshAll = () => {
     fetchAlerts();
@@ -113,11 +136,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
   useEffect(() => {
     fetchAlerts();
-  }, [statusFilter, severityFilter, machineFilter]);
+  }, [fetchAlerts]);
 
   useEffect(() => {
     fetchHealthWarnings();
-  }, []);
+  }, [fetchHealthWarnings]);
 
   // Alert Lifecycle Actions
   const handleAcknowledgeAlert = async (alertId: string, comment?: string) => {
@@ -138,6 +161,30 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
       setNotification({
         type: "error",
         message: `Failed to acknowledge alert: ${err?.message || "Network error"}`,
+      });
+    } finally {
+      setActionInProgressId(null);
+    }
+  };
+
+  const handleAssignAlert = async (alertId: string, assignedTo: string, notes?: string) => {
+    setActionInProgressId(alertId);
+    setNotification(null);
+    try {
+      const updated = await endpoints.assignAlert(alertId, assignedTo, notes);
+      setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      if (selectedAlertForDetail?.id === updated.id) {
+        setSelectedAlertForDetail(updated);
+      }
+      setSelectedAlertForAssign(null);
+      setNotification({
+        type: "success",
+        message: `Alert "${updated.title}" assigned to ${assignedTo}.`,
+      });
+    } catch (err: any) {
+      setNotification({
+        type: "error",
+        message: `Failed to assign alert: ${err?.message || "Network error"}`,
       });
     } finally {
       setActionInProgressId(null);
@@ -220,7 +267,8 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     }
   };
 
-  const openAlertsCount = alerts.filter((a) => a.status === "open").length;
+  const openAlertsCount =
+    statusCounts?.open ?? alerts.filter((a) => a.status === "open").length;
   const openWarningsCount = healthWarnings.filter((w) => w.status === "open").length;
 
   return (
@@ -320,19 +368,15 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
       {/* Alerts Error Banner */}
       {alertsError && (
-        <div className="bg-rose-950/20 border border-rose-800/60 rounded-lg p-4 text-xs text-rose-300 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{alertsError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={fetchAlerts}
-            className="px-2.5 py-1 rounded bg-rose-900/50 hover:bg-rose-800 text-xs text-rose-200 cursor-pointer"
-          >
-            Retry
-          </button>
-        </div>
+        <ErrorAlert
+          title={
+            alertsErrorStatus === 503
+              ? "Database Unavailable — Alert Triage Offline"
+              : "Failed to Load Energy Alerts"
+          }
+          message={alertsError}
+          onRetry={fetchAlerts}
+        />
       )}
 
       {/* Tab 1: Energy Wastage Alerts */}
@@ -341,6 +385,8 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
           {/* Executive Metrics Overview Strip */}
           <AlertsMetricOverview
             alerts={alerts}
+            statusCounts={statusCounts}
+            severityCounts={severityCounts}
             onFilterStatus={(s) => setStatusFilter(s)}
             onFilterSeverity={(sev) => setSeverityFilter(sev)}
             currentStatusFilter={statusFilter}
@@ -355,6 +401,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             onSelectAlert={(a) => setSelectedAlertForDetail(a)}
             onSelectMachine={onSelectMachine}
             onAcknowledgeAlert={(a) => setSelectedAlertForAck(a)}
+            onAssignAlert={(a) => setSelectedAlertForAssign(a)}
             onResolveAlert={(a) => setSelectedAlertForResolve(a)}
             onDismissAlert={(a) => setSelectedAlertForDismiss(a)}
             actionInProgressId={actionInProgressId}
@@ -364,6 +411,10 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             onSeverityFilterChange={setSeverityFilter}
             machineFilter={machineFilter}
             onMachineFilterChange={setMachineFilter}
+            timeRangeFilter={timeRangeFilter}
+            onTimeRangeFilterChange={setTimeRangeFilter}
+            sortBy={sortBy}
+            onSortByChange={setSortBy}
             searchQuery={searchQuery}
             onSearchQueryChange={setSearchQuery}
           />
@@ -375,7 +426,10 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         <div className="space-y-6">
           <MachineHealthWarningsSection
             warnings={healthWarnings}
+            machines={machines}
             isLoading={isLoadingWarnings}
+            error={warningsError}
+            onRetry={fetchHealthWarnings}
             onSelectMachine={onSelectMachine}
             onAcknowledgeWarning={handleAcknowledgeHealthWarning}
             actionInProgressId={actionInProgressId}
@@ -410,6 +464,15 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         isLoading={actionInProgressId === selectedAlertForAck?.id}
         onConfirm={handleAcknowledgeAlert}
         onClose={() => setSelectedAlertForAck(null)}
+      />
+
+      {/* Assign Action Modal */}
+      <AssignModal
+        alert={selectedAlertForAssign}
+        isOpen={Boolean(selectedAlertForAssign)}
+        isLoading={actionInProgressId === selectedAlertForAssign?.id}
+        onConfirm={handleAssignAlert}
+        onClose={() => setSelectedAlertForAssign(null)}
       />
 
       {/* Resolve Action Modal */}

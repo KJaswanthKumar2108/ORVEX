@@ -10,7 +10,8 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import type { MachineHealthWarning } from "../../api/types";
+import type { MachineHealthWarning, MachineSummaryResponse } from "../../api/types";
+import { ErrorAlert } from "../common/ErrorAlert";
 import {
   formatRelativeTime,
   formatTimestamp,
@@ -18,7 +19,10 @@ import {
 
 interface MachineHealthWarningsSectionProps {
   warnings: MachineHealthWarning[];
+  machines?: MachineSummaryResponse[];
   isLoading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onSelectMachine: (machineId: string) => void;
   onAcknowledgeWarning: (warningId: string, acknowledgedBy: string, notes?: string) => Promise<void>;
   actionInProgressId: string | null;
@@ -26,11 +30,18 @@ interface MachineHealthWarningsSectionProps {
 
 export const MachineHealthWarningsSection: React.FC<MachineHealthWarningsSectionProps> = ({
   warnings,
+  machines = [],
   isLoading,
+  error = null,
+  onRetry,
   onSelectMachine,
   onAcknowledgeWarning,
   actionInProgressId,
 }) => {
+  const machineLookup = machines.reduce<Record<string, MachineSummaryResponse>>((acc, m) => {
+    acc[m.id] = m;
+    return acc;
+  }, {});
   const [selectedWarning, setSelectedWarning] = useState<MachineHealthWarning | null>(null);
   const [showAckModal, setShowAckModal] = useState(false);
   const [ackOperator, setAckOperator] = useState("");
@@ -159,7 +170,17 @@ export const MachineHealthWarningsSection: React.FC<MachineHealthWarningsSection
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60">
-            {isLoading && warnings.length === 0 ? (
+            {error ? (
+              <tr>
+                <td colSpan={6} className="p-4">
+                  <ErrorAlert
+                    title="Health Warnings Unavailable"
+                    message={error}
+                    onRetry={onRetry}
+                  />
+                </td>
+              </tr>
+            ) : isLoading && warnings.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-5 py-8 text-center text-slate-500 font-mono">
                   Loading condition-monitoring health warnings...
@@ -206,7 +227,9 @@ export const MachineHealthWarningsSection: React.FC<MachineHealthWarningsSection
                       className="text-left group cursor-pointer"
                     >
                       <div className="font-medium text-slate-200 group-hover:text-emerald-400 flex items-center gap-1">
-                        <span>{w.machine_id.slice(0, 12)}</span>
+                        <span>
+                          {w.machine_name || machineLookup[w.machine_id]?.name || w.machine_id.slice(0, 12)}
+                        </span>
                         <ExternalLink className="w-3 h-3 text-slate-500 group-hover:text-emerald-400" />
                       </div>
                       <span className="font-mono text-[10px] text-slate-500 block">

@@ -20,6 +20,7 @@ interface AlertsTableProps {
   onSelectAlert: (alert: AlertRecord) => void;
   onSelectMachine: (machineId: string) => void;
   onAcknowledgeAlert: (alert: AlertRecord) => void;
+  onAssignAlert?: (alert: AlertRecord) => void;
   onResolveAlert: (alert: AlertRecord) => void;
   onDismissAlert: (alert: AlertRecord) => void;
   actionInProgressId: string | null;
@@ -29,6 +30,10 @@ interface AlertsTableProps {
   onSeverityFilterChange: (severity: string) => void;
   machineFilter: string;
   onMachineFilterChange: (machineId: string) => void;
+  timeRangeFilter?: "all" | "24h" | "7d" | "30d";
+  onTimeRangeFilterChange?: (range: "all" | "24h" | "7d" | "30d") => void;
+  sortBy?: "occurred_desc" | "occurred_asc" | "severity";
+  onSortByChange?: (sort: "occurred_desc" | "occurred_asc" | "severity") => void;
   searchQuery: string;
   onSearchQueryChange: (query: string) => void;
 }
@@ -40,6 +45,7 @@ export const AlertsTable: React.FC<AlertsTableProps> = ({
   onSelectAlert,
   onSelectMachine,
   onAcknowledgeAlert,
+  onAssignAlert,
   onResolveAlert,
   onDismissAlert,
   actionInProgressId,
@@ -49,11 +55,20 @@ export const AlertsTable: React.FC<AlertsTableProps> = ({
   onSeverityFilterChange,
   machineFilter,
   onMachineFilterChange,
+  timeRangeFilter: controlledTimeRange,
+  onTimeRangeFilterChange,
+  sortBy: controlledSortBy,
+  onSortByChange,
   searchQuery,
   onSearchQueryChange,
 }) => {
-  const [timeRangeFilter, setTimeRangeFilter] = useState<"all" | "24h" | "7d" | "30d">("all");
-  const [sortBy, setSortBy] = useState<"occurred_desc" | "occurred_asc" | "severity">("occurred_desc");
+  const [internalTimeRange, setInternalTimeRange] = useState<"all" | "24h" | "7d" | "30d">("all");
+  const [internalSortBy, setInternalSortBy] = useState<"occurred_desc" | "occurred_asc" | "severity">("occurred_desc");
+
+  const timeRangeFilter = controlledTimeRange ?? internalTimeRange;
+  const setTimeRangeFilter = onTimeRangeFilterChange ?? setInternalTimeRange;
+  const sortBy = controlledSortBy ?? internalSortBy;
+  const setSortBy = onSortByChange ?? setInternalSortBy;
 
   // Severity rank mapping for sorting
   const severityRank: Record<string, number> = {
@@ -355,6 +370,12 @@ export const AlertsTable: React.FC<AlertsTableProps> = ({
                           <span className="text-slate-400">evt:{alert.event_id.slice(0, 6)}</span>
                         </>
                       )}
+                      {alert.assigned_to && (
+                        <>
+                          <span>•</span>
+                          <span className="text-sky-400">assigned:{alert.assigned_to}</span>
+                        </>
+                      )}
                     </div>
                   </td>
 
@@ -404,6 +425,18 @@ export const AlertsTable: React.FC<AlertsTableProps> = ({
                           className="px-2.5 py-1 rounded bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer shadow-sm"
                         >
                           {actionInProgressId === alert.id ? "..." : "Acknowledge"}
+                        </button>
+                      )}
+
+                      {/* Assign */}
+                      {onAssignAlert && (alert.status === "open" || alert.status === "acknowledged") && (
+                        <button
+                          type="button"
+                          onClick={() => onAssignAlert(alert)}
+                          disabled={actionInProgressId === alert.id}
+                          className="px-2.5 py-1 rounded bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer shadow-sm"
+                        >
+                          Assign
                         </button>
                       )}
 

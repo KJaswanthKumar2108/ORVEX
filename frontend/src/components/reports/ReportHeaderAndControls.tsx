@@ -44,8 +44,14 @@ export const ReportHeaderAndControls: React.FC<ReportHeaderAndControlsProps> = (
       };
 
       if (rangePreset === "custom") {
-        if (customStart) params.start_time = new Date(customStart).toISOString();
-        if (customEnd) params.end_time = new Date(customEnd).toISOString();
+        if (!customStart || !customEnd) {
+          throw new Error("Please select both start and end timestamps before exporting CSV.");
+        }
+        if (new Date(customStart) >= new Date(customEnd)) {
+          throw new Error("Custom start time must be strictly before end time.");
+        }
+        params.start_time = new Date(customStart).toISOString();
+        params.end_time = new Date(customEnd).toISOString();
       } else {
         const end = new Date();
         const start = new Date();
@@ -66,13 +72,28 @@ export const ReportHeaderAndControls: React.FC<ReportHeaderAndControlsProps> = (
 
       const csvUrl = endpoints.getEnergyWastageReportCsvUrl(params);
 
-      // Attempt direct anchor click for clean attachment trigger
+      // Fetch CSV cleanly so HTTP 400/503 errors surface in UI instead of navigating away
+      const response = await fetch(csvUrl);
+      if (!response.ok) {
+        let detail = `CSV export failed with status ${response.status}`;
+        try {
+          const errJson = await response.json();
+          if (errJson?.detail) detail = errJson.detail;
+        } catch {
+          // Ignore non-JSON body
+        }
+        throw new Error(`API Error ${response.status}: ${detail}`);
+      }
+
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = csvUrl;
+      link.href = blobUrl;
       link.setAttribute("download", `orvex_energy_report_${rangePreset}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
     } catch (err: any) {
       setExportError(err?.message || "Failed to trigger CSV download");
     } finally {

@@ -7,6 +7,18 @@ from app.db.models import Alert, EnergyWastageEvent, Machine
 from app.repositories.alert_repository import AlertNotFoundError, AlertRepository
 from app.schemas.alert import AlertListResponse, AlertResponse
 
+VALID_ALERT_SEVERITIES = {"info", "low", "medium", "high", "critical"}
+VALID_ALERT_STATUSES = {"open", "acknowledged", "resolved", "dismissed"}
+VALID_ALERT_SORTS = {"occurred_desc", "occurred_asc", "severity"}
+
+
+class InvalidAlertFilterError(ValueError):
+    """Raised when an invalid severity, status, or sort option is requested."""
+
+
+class InvalidAlertTransitionError(ValueError):
+    """Raised when a requested alert lifecycle transition is invalid."""
+
 _RECOMMENDATIONS = {
     "IDLE_WASTAGE": (
         "Inspect whether the machine remains energized while idle and whether the shutdown procedure permits stopping it."
@@ -161,57 +173,158 @@ class AlertService:
         status: str | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
+        sort_by: str = "occurred_desc",
         limit: int = 50,
         offset: int = 0,
     ) -> AlertListResponse:
+        normalized_severity = severity.strip().lower() if severity else None
+        if normalized_severity is not None and normalized_severity not in VALID_ALERT_SEVERITIES:
+            raise InvalidAlertFilterError(
+                f"Invalid severity '{severity}'. Allowed values: {sorted(VALID_ALERT_SEVERITIES)}."
+            )
+
+        normalized_status = status.strip().lower() if status else None
+        if normalized_status is not None and normalized_status not in VALID_ALERT_STATUSES:
+            raise InvalidAlertFilterError(
+                f"Invalid status '{status}'. Allowed values: {sorted(VALID_ALERT_STATUSES)}."
+            )
+
+        normalized_sort = (sort_by or "occurred_desc").strip().lower()
+        if normalized_sort not in VALID_ALERT_SORTS:
+            raise InvalidAlertFilterError(
+                f"Invalid sort_by '{sort_by}'. Allowed values: {sorted(VALID_ALERT_SORTS)}."
+            )
+
         items, total = self._repo.list_alerts(
             machine_id=machine_id,
-            severity=severity,
+            severity=normalized_severity,
             alert_type=alert_type,
-            status=status,
+            status=normalized_status,
             start_time=start_time,
             end_time=end_time,
+            sort_by=normalized_sort,
             limit=limit,
             offset=offset,
+        )
+        status_counts, severity_counts = self._repo.get_summary_counts(
+            machine_id=machine_id,
+            alert_type=alert_type,
+            start_time=start_time,
+            end_time=end_time,
         )
         return AlertListResponse(
             items=[self._map_to_response(a) for a in items],
             total=total,
             limit=limit,
             offset=offset,
+            status_counts=status_counts,
+            severity_counts=severity_counts,
         )
 
-    def acknowledge_alert(self, alert_id: UUID) -> AlertResponse:
+    def acknowledge_alert(
+        self,
+        alert_id: UUID,
+        *,
+        comment: str | None = None,
+        assigned_to: str | None = None,
+        acknowledged_by: str | None = None,
+    ) -> AlertResponse:
         alert = self._repo.get_by_id(alert_id)
         if alert is None:
             raise AlertNotFoundError(f"Alert with ID {alert_id} not found.")
 
-        # If already acknowledged or resolved, return as is
-        if alert.status == "open":
-            updated = self._repo.update_status(alert_id, "acknowledged", resolved_at=None)
+        if alert.status in {"resolved", "dismissed"}:
+            raise InvalidAlertTransitionError(
+                f"Cannot acknowledge alert in '{alert.status}' status."
+            )
+
+        now_utc = datetime.now(timezone.utc)
+        cleaned_comment = comment.strip() if comment and comment.strip() else None
+        cleaned_assignee = assigned_to.strip() if assigned_to and assigned_to.strip() else None
+        cleaned_ack_by = acknowledged_by.strip() if acknowledged_by and acknowledged_by.strip() else None
+
+        if alert.status == "open" or cleaned_comment or cleaned_assignee or cleaned_ack_by:
+            updated = self._repo.update_status(
+                alert_id,
+                "acknowledged",
+                resolved_at=None,
+                assigned_to=cleaned_assignee or alert.assigned_to,
+                acknowledged_at=alert.acknowledged_at or now_utc,
+                acknowledged_by=cleaned_ack_by or alert.acknowledged_by,
+                triage_notes=cleaned_comment if cleaned_comment is not None else alert.triage_notes,
+            )
             if updated is not None:
                 alert = updated
 
         return self._map_to_response(alert)
 
-    def resolve_alert(self, alert_id: UUID) -> AlertResponse:
+    def assign_alert(
+        self,
+        alert_id: UUID,
+        *,
+        assigned_to: str,
+        notes: str | None = None,
+    ) -> AlertResponse:
         alert = self._repo.get_by_id(alert_id)
         if alert is None:
             raise AlertNotFoundError(f"Alert with ID {alert_id} not found.")
 
+        cleaned_assignee = assigned_to.strip()
+        if not cleaned_assignee:
+            raise InvalidAlertFilterError("assigned_to must not be empty.")
+        if alert.status in {"resolved", "dismissed"}:
+            raise InvalidAlertTransitionError(
+                f"Cannot assign alert in '{alert.status}' status."
+            )
+
+        cleaned_notes = notes.strip() if notes and notes.strip() else None
+        updated = self._repo.update_assignment(
+            alert_id,
+            assigned_to=cleaned_assignee,
+            triage_notes=cleaned_notes if cleaned_notes is not None else alert.triage_notes,
+        )
+        if updated is not None:
+            alert = updated
+        return self._map_to_response(alert)
+
+    def resolve_alert(self, alert_id: UUID, *, resolution_notes: str | None = None) -> AlertResponse:
+        alert = self._repo.get_by_id(alert_id)
+        if alert is None:
+            raise AlertNotFoundError(f"Alert with ID {alert_id} not found.")
+
+        if alert.status == "dismissed":
+            raise InvalidAlertTransitionError("Cannot resolve a dismissed alert.")
+
         now_utc = datetime.now(timezone.utc)
-        updated = self._repo.update_status(alert_id, "resolved", resolved_at=now_utc)
+        cleaned_notes = (
+            resolution_notes.strip() if resolution_notes and resolution_notes.strip() else None
+        )
+        updated = self._repo.update_status(
+            alert_id,
+            "resolved",
+            resolved_at=alert.resolved_at or now_utc,
+            resolution_notes=cleaned_notes if cleaned_notes is not None else alert.resolution_notes,
+        )
         if updated is not None:
             alert = updated
 
         return self._map_to_response(alert)
 
-    def dismiss_alert(self, alert_id: UUID) -> AlertResponse:
+    def dismiss_alert(self, alert_id: UUID, *, reason: str | None = None) -> AlertResponse:
         alert = self._repo.get_by_id(alert_id)
         if alert is None:
             raise AlertNotFoundError(f"Alert with ID {alert_id} not found.")
 
-        updated = self._repo.update_status(alert_id, "dismissed", resolved_at=None)
+        if alert.status == "resolved":
+            raise InvalidAlertTransitionError("Cannot dismiss a resolved alert.")
+
+        cleaned_reason = reason.strip() if reason and reason.strip() else None
+        updated = self._repo.update_status(
+            alert_id,
+            "dismissed",
+            resolved_at=None,
+            triage_notes=cleaned_reason if cleaned_reason is not None else alert.triage_notes,
+        )
         if updated is not None:
             alert = updated
 
@@ -236,5 +349,10 @@ class AlertService:
             occurred_at=alert.occurred_at,
             resolved_at=alert.resolved_at,
             created_at=alert.created_at,
+            assigned_to=getattr(alert, "assigned_to", None),
+            acknowledged_at=getattr(alert, "acknowledged_at", None),
+            acknowledged_by=getattr(alert, "acknowledged_by", None),
+            triage_notes=getattr(alert, "triage_notes", None),
+            resolution_notes=getattr(alert, "resolution_notes", None),
         )
 

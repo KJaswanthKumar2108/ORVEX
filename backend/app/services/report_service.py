@@ -14,7 +14,10 @@ from app.schemas.report import (
     ReportMachineBreakdown,
     ReportReasonBreakdown,
 )
-from app.services.energy_analytics_service import EnergyAnalyticsService
+from app.services.energy_analytics_service import (
+    EnergyAnalyticsService,
+    deduplicate_event_wasted_energy,
+)
 from app.services.machine_service import MachineNotFoundError
 from app.services.telemetry_query_service import InvalidTimeRangeError
 
@@ -74,10 +77,7 @@ class ReportService:
         coverage_sum = 0.0
 
         for m in target_machines:
-            try:
-                summary = self._energy_service.get_energy_summary(m.id, start_time, end_time)
-            except Exception:
-                continue
+            summary = self._energy_service.get_energy_summary(m.id, start_time, end_time)
 
             events = self._event_repo.get_events_intersecting_range(m.id, start_time, end_time)
 
@@ -147,11 +147,18 @@ class ReportService:
             rev_count = len(revs)
             rev_dur = sum(e.duration_seconds or 0.0 for e in revs)
             unest_count = sum(1 for e in revs if e.estimated_wasted_energy_kwh is None)
-            wasted_vals = [
-                float(e.estimated_wasted_energy_kwh)
-                for e in revs
-                if e.estimated_wasted_energy_kwh is not None
-            ]
+
+            # Deduplicate overlapping events per machine within this reason group
+            per_machine_events: dict[UUID, list[EnergyWastageEvent]] = {}
+            for ev in revs:
+                per_machine_events.setdefault(ev.machine_id, []).append(ev)
+
+            wasted_vals: list[float] = []
+            for machine_evs in per_machine_events.values():
+                deduped = deduplicate_event_wasted_energy(machine_evs, start_time, end_time)
+                if deduped is not None:
+                    wasted_vals.append(deduped)
+
             reason_wasted = round(sum(wasted_vals), 4) if wasted_vals else None
 
             by_reason_list.append(

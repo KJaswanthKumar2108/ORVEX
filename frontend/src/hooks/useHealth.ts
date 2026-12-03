@@ -8,8 +8,10 @@ export function useHealth(pollIntervalMs: number = 30000) {
   const checkHealth = useCallback(async () => {
     setHealthChecking(true);
     try {
-      const res = await api.getHealth();
-      setIsHealthy(res.status === "ok");
+      const res = await api.getHealth(true);
+      const statusOk = res.status === "ok" || res.status === "healthy";
+      const dbOk = res.database === undefined || res.database === "connected";
+      setIsHealthy(statusOk && dbOk);
     } catch {
       setIsHealthy(false);
     } finally {

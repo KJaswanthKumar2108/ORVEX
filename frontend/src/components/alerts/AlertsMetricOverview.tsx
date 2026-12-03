@@ -11,6 +11,8 @@ import type { AlertRecord } from "../../api/types";
 
 interface AlertsMetricOverviewProps {
   alerts: AlertRecord[];
+  statusCounts?: Record<string, number>;
+  severityCounts?: Record<string, number>;
   onFilterStatus?: (status: string) => void;
   onFilterSeverity?: (severity: string) => void;
   currentStatusFilter?: string;
@@ -19,27 +21,49 @@ interface AlertsMetricOverviewProps {
 
 export const AlertsMetricOverview: React.FC<AlertsMetricOverviewProps> = ({
   alerts,
+  statusCounts,
+  severityCounts,
   onFilterStatus,
   onFilterSeverity,
   currentStatusFilter = "all",
   currentSeverityFilter = "all",
 }) => {
-  const totalCount = alerts.length;
-  const openCount = alerts.filter((a) => a.status === "open").length;
-  const acknowledgedCount = alerts.filter((a) => a.status === "acknowledged").length;
-  const resolvedCount = alerts.filter((a) => a.status === "resolved").length;
+  const hasServerStatusCounts = Boolean(statusCounts && Object.keys(statusCounts).length > 0);
+  const hasServerSeverityCounts = Boolean(severityCounts && Object.keys(severityCounts).length > 0);
 
-  const criticalCount = alerts.filter(
-    (a) => (a.severity === "critical" || a.severity === "high") && a.status !== "resolved" && a.status !== "dismissed"
-  ).length;
+  const openCount = hasServerStatusCounts
+    ? statusCounts!.open ?? 0
+    : alerts.filter((a) => a.status === "open").length;
+  const acknowledgedCount = hasServerStatusCounts
+    ? statusCounts!.acknowledged ?? 0
+    : alerts.filter((a) => a.status === "acknowledged").length;
+  const resolvedCount = hasServerStatusCounts
+    ? statusCounts!.resolved ?? 0
+    : alerts.filter((a) => a.status === "resolved").length;
+  const dismissedCount = hasServerStatusCounts
+    ? statusCounts!.dismissed ?? 0
+    : alerts.filter((a) => a.status === "dismissed").length;
+  const totalCount = hasServerStatusCounts
+    ? openCount + acknowledgedCount + resolvedCount + dismissedCount
+    : alerts.length;
 
-  const mediumCount = alerts.filter(
-    (a) => a.severity === "medium" && a.status !== "resolved" && a.status !== "dismissed"
-  ).length;
+  const criticalCount = hasServerSeverityCounts
+    ? (severityCounts!.critical ?? 0) + (severityCounts!.high ?? 0)
+    : alerts.filter(
+        (a) => (a.severity === "critical" || a.severity === "high") && a.status !== "resolved" && a.status !== "dismissed"
+      ).length;
 
-  const lowInfoCount = alerts.filter(
-    (a) => (a.severity === "low" || a.severity === "info") && a.status !== "resolved" && a.status !== "dismissed"
-  ).length;
+  const mediumCount = hasServerSeverityCounts
+    ? severityCounts!.medium ?? 0
+    : alerts.filter(
+        (a) => a.severity === "medium" && a.status !== "resolved" && a.status !== "dismissed"
+      ).length;
+
+  const lowInfoCount = hasServerSeverityCounts
+    ? (severityCounts!.low ?? 0) + (severityCounts!.info ?? 0)
+    : alerts.filter(
+        (a) => (a.severity === "low" || a.severity === "info") && a.status !== "resolved" && a.status !== "dismissed"
+      ).length;
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">

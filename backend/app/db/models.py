@@ -231,6 +231,11 @@ class Alert(Base):
         Uuid(as_uuid=True), ForeignKey("energy_wastage_events.id", ondelete="SET NULL"), nullable=True
     )
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    assigned_to: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    triage_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     machine: Mapped[Machine] = relationship(back_populates="alerts")
     wastage_event: Mapped[EnergyWastageEvent | None] = relationship(back_populates="alert", foreign_keys=[event_id])

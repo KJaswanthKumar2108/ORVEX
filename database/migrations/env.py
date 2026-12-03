@@ -15,15 +15,17 @@ sys.path.insert(0, str(project_root / "backend"))
 
 from app.db.base import Base
 from app.db import models  # noqa: F401
+from app.db.session import normalize_database_url
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-database_url = os.environ.get("DATABASE_URL")
-if not database_url:
+raw_database_url = os.environ.get("DATABASE_URL")
+if not raw_database_url:
     raise RuntimeError("DATABASE_URL must be set before running Alembic")
 
+database_url = normalize_database_url(raw_database_url).render_as_string(hide_password=False)
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
